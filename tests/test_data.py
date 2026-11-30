@@ -81,3 +81,19 @@ def test_unreadable_image_is_skipped(folder_dataset, tmp_path):
     dcfg = {"image_size": 32, "batch_size": 4, "num_workers": 0}
     ys = np.concatenate([b[1].numpy() for b in make_dataset(part, len(names), dcfg, False, 0)])
     assert ys.tolist() == part["label"].tolist()[:-1]  # broken file dropped, the rest aligned
+
+
+def test_long_windows_paths_fail_loudly(folder_dataset, monkeypatch):
+    """Paths over MAX_PATH used to be skipped silently on Windows; now they raise."""
+    import sys
+
+    import pytest
+
+    import imha.data as D
+
+    if sys.platform != "win32":
+        pytest.skip("Windows-only check")
+    monkeypatch.setattr(D, "WINDOWS_MAX_PATH", 10)
+    monkeypatch.setitem(sys.modules, "winreg", None)  # behave as if long paths are disabled
+    with pytest.raises(RuntimeError, match="longer than"):
+        build_split({"root": str(folder_dataset)}, seed=0)

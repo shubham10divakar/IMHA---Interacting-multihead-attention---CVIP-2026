@@ -32,13 +32,46 @@ TEST_DIR_NAMES = ("test", "testing")
 # --------------------------------------------------------------------------- #
 # Discovery
 # --------------------------------------------------------------------------- #
+WINDOWS_MAX_PATH = 260
+
+
 def _list_class_dir(root: Path) -> list[tuple[str, str]]:
+    """List images by name with os.walk. Unlike Path.is_file(), this does not silently skip
+    files whose full path exceeds the Windows 260-character limit; those are caught below."""
+    import os
+
     items = []
     for cls_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        for f in sorted(cls_dir.rglob("*")):
-            if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
-                items.append((str(f), cls_dir.name))
+        for dirpath, _, files in os.walk(cls_dir, followlinks=True):
+            for name in sorted(files):
+                if os.path.splitext(name)[1].lower() in IMAGE_EXTS:
+                    items.append((os.path.join(dirpath, name), cls_dir.name))
+    items.sort()
+    _check_path_lengths([p for p, _ in items])
     return items
+
+
+def _check_path_lengths(paths: list[str]) -> None:
+    import os
+    import sys
+
+    if sys.platform != "win32" or not paths:
+        return
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as k:
+            if winreg.QueryValueEx(k, "LongPathsEnabled")[0] == 1:
+                return
+    except (OSError, ImportError):
+        pass
+    too_long = [p for p in paths if len(os.path.abspath(p)) >= WINDOWS_MAX_PATH]
+    if too_long:
+        raise RuntimeError(
+            f"{len(too_long)} of {len(paths)} image paths are longer than {WINDOWS_MAX_PATH - 1} characters, which "
+            f"Windows cannot open while long paths are disabled (e.g. {too_long[0]!r}). Point data.root at a "
+            "shorter location, or enable long paths: "
+            "https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation")
 
 
 def _find_subdir(root: Path, names: tuple[str, ...]) -> Path | None:
