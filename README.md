@@ -43,6 +43,9 @@ python scripts/train.py --config configs/plantdoc.yaml
 python scripts/train.py --config configs/apple.yaml
 ```
 
+If a run is interrupted, run the same command again and it resumes after the last completed epoch.
+This also works for the ablation, sensitivity and multi-seed studies. Use `--no-resume` to start fresh.
+
 Override any config key with `--set`, e.g. `--set train.epochs=25 data.batch_size=16 train.amp=true`.
 Each run saves `test_metrics.json`, checkpoints, the confusion matrix, the ROC curve and training curves to `runs/<dataset>/imha-full_<timestamp>/`.
 

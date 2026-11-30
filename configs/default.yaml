@@ -56,6 +56,7 @@ train:
   early_stopping_patience: null
   reduce_lr_patience: null
   restore_best: true         # evaluate the best-val checkpoint (notebook evaluated the last epoch)
+  resume: auto               # auto = continue the latest unfinished matching run | false | <run_dir>
   amp: false                 # CUDA mixed precision (entropy / softmax stay fp32)
   compile: false             # torch.compile
   device: auto               # auto | cuda | cuda:1 | mps | cpu
