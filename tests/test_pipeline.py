@@ -11,7 +11,7 @@ from conftest import ROOT, tiny_cfg
 from imha.analysis import attention_maps, head_similarity, load_images
 from imha.engine import load_run, run_experiment
 
-EXPECTED_FILES = ["config.yaml", "class_names.json", "split.csv", "best.weights.h5", "last.weights.h5",
+EXPECTED_FILES = ["config.yaml", "class_names.json", "split.csv", "best.pt", "last.pt",
                   "history.json", "accuracy_curve.png", "loss_curve.png", "summary.json", "test_metrics.json",
                   "test_confusion_matrix.png", "test_macro_roc.png", "test_per_class_f1.png",
                   "test_classification_report.csv", "test_hard_classes.csv", "test_predictions.npz"]
@@ -45,7 +45,7 @@ def test_reload_reproduces_metrics(trained_run):
     from imha.engine import predict_dataset
 
     run = Path(trained_run["run_dir"])
-    model, cfg, names = load_run(run)
+    model, cfg, names = load_run(run, device="cpu")
     df = pd.read_csv(run / "split.csv")
     y, p = predict_dataset(model, make_dataset(df[df.split == "test"], len(names), cfg["data"], False, 0))
     assert (p.argmax(1) == y).mean() == pytest.approx(trained_run["test"]["accuracy"])
@@ -53,7 +53,7 @@ def test_reload_reproduces_metrics(trained_run):
 
 def test_attention_maps(trained_run):
     run = Path(trained_run["run_dir"])
-    model, cfg, _ = load_run(run)
+    model, cfg, _ = load_run(run, device="cpu")
     df = pd.read_csv(run / "split.csv")
     x = load_images(df["path"].head(3), cfg["data"]["image_size"])
     maps = attention_maps(model, x)

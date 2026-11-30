@@ -1,23 +1,25 @@
-"""Training / evaluation engine shared by every script.
+"""Training / evaluation engine shared by every script (PyTorch).
 
 A *run directory* contains everything needed to reproduce or re-evaluate a result:
 
     config.yaml           resolved config
     class_names.json      label index -> class folder name
     split.csv             path, class_name, label, split
-    best.weights.h5       weights with the best validation score
-    last.weights.h5       weights after the final epoch
-    history.json / .csv   per-epoch logs
+    best.pt / last.pt     model state_dict with the best validation score / after the last epoch
+    history.json / .csv   per-epoch logs (loss, accuracy, top3, ent_loss, div_loss, val_*, lr)
     accuracy_curve.png, loss_curve.png
-    test_metrics.json, test_classification_report.csv, test_confusion_matrix.png,
-    test_macro_roc.png, test_per_class_f1.png, test_hard_classes.csv, test_predictions.npz
+    {val,test}_metrics.json, _classification_report.csv, _confusion_matrix.png, _macro_roc.png,
+    _per_class_f1.png, _hard_classes.csv, _predictions.npz
     summary.json          headline numbers (also used by ablation / sweep / multi-seed scripts)
 """
 from __future__ import annotations
 
+import csv
 import json
 import logging
+import math
 import os
+import random
 import time
 from datetime import datetime
 from pathlib import Path
@@ -31,31 +33,43 @@ log = logging.getLogger("imha")
 
 def setup_logging(level=logging.INFO):
     logging.basicConfig(level=level, format="%(asctime)s | %(levelname)s | %(message)s", datefmt="%H:%M:%S")
-    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 
 def set_seed(seed: int, deterministic: bool = False):
-    import keras
-    import tensorflow as tf
+    import torch
 
-    keras.utils.set_random_seed(int(seed))  # python, numpy and tf
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
     if deterministic:
-        tf.config.experimental.enable_op_determinism()
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+    else:
+        torch.backends.cudnn.benchmark = True
 
 
-def configure_hardware(cfg: dict):
-    import keras
-    import tensorflow as tf
+def get_device(cfg: dict | None = None):
+    import torch
 
-    for gpu in tf.config.list_physical_devices("GPU"):
-        try:
-            tf.config.experimental.set_memory_growth(gpu, True)
-        except RuntimeError:
-            pass
-    if get_by_dotted(cfg, "train.mixed_precision", False):
-        keras.mixed_precision.set_global_policy("mixed_float16")
-    gpus = tf.config.list_physical_devices("GPU")
-    log.info("TensorFlow %s | GPUs: %s", tf.__version__, [g.name for g in gpus] or "none (CPU)")
+    want = (get_by_dotted(cfg or {}, "train.device", "auto") or "auto").lower()
+    if want != "auto":
+        return torch.device(want)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def describe_device(device) -> str:
+    import torch
+
+    if device.type == "cuda":
+        return f"cuda ({torch.cuda.get_device_name(device)})"
+    return device.type
 
 
 def make_run_dir(cfg: dict) -> Path:
@@ -65,7 +79,9 @@ def make_run_dir(cfg: dict) -> Path:
         run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
     base = Path(out.get("dir", "runs")) / cfg["data"].get("name", "dataset")
-    name = out.get("run_name") or f"{cfg['model'].get('name', 'imha')}-{cfg['model'].get('variant', '')}".rstrip("-")
+    m = cfg["model"]
+    name = out.get("run_name") or (f"imha-{m.get('variant', 'full')}" if m.get("name", "imha") == "imha"
+                                   else str((m.get("torchvision") or m.get("keras_app") or {}).get("arch", "baseline")))
     if out.get("timestamp", True):
         name = f"{name}_{datetime.now():%Y%m%d-%H%M%S}"
     run_dir = base / name
@@ -80,106 +96,141 @@ def prepare_data(cfg: dict, run_dir: Path | None = None):
     from . import data as D
 
     data_cfg = cfg["data"]
-    split_seed = int(data_cfg.get("split_seed", 42))
-    df, class_names = D.build_split(data_cfg, split_seed)
-    counts = df["split"].value_counts().to_dict()
-    log.info("Dataset %s: %d classes | %s", data_cfg.get("name"), len(class_names), counts)
+    df, class_names = D.build_split(data_cfg, int(data_cfg.get("split_seed", 42)))
+    log.info("Dataset %s: %d classes | %s", data_cfg.get("name"), len(class_names), df["split"].value_counts().to_dict())
     if run_dir is not None:
         df.to_csv(run_dir / "split.csv", index=False)
         D.summarize_split(df).to_csv(run_dir / "split_summary.csv")
         with open(run_dir / "class_names.json", "w") as f:
             json.dump(class_names, f, indent=2)
     seed = int(cfg.get("seed", 42))
-    C = len(class_names)
-    ds = {}
+    loaders = {}
     for split in ("train", "val", "test"):
         part = df[df["split"] == split]
-        ds[split] = D.make_dataset(part, C, data_cfg, training=(split == "train"), seed=seed) if len(part) else None
-    return df, class_names, ds
+        loaders[split] = D.make_dataset(part, len(class_names), data_cfg, split == "train", seed) if len(part) else None
+    return df, class_names, loaders
 
 
 # --------------------------------------------------------------------------- #
-# Model
+# Optimisation
 # --------------------------------------------------------------------------- #
-def compile_model(model, cfg: dict, steps_per_epoch: int | None = None):
-    import keras
+def make_optimizer(model, cfg: dict):
+    import torch
 
     t = cfg["train"]
     lr = float(t.get("lr", 1e-4))
-    sched = t.get("lr_schedule", "constant")
-    if sched == "cosine" and steps_per_epoch:
-        lr = keras.optimizers.schedules.CosineDecay(lr, decay_steps=steps_per_epoch * int(t["epochs"]),
-                                                    warmup_target=None, alpha=float(t.get("min_lr_ratio", 0.01)))
-    opt_name = t.get("optimizer", "adam").lower()
     wd = float(t.get("weight_decay", 0.0) or 0.0)
-    if opt_name == "adam":
-        opt = keras.optimizers.Adam(lr)
-    elif opt_name == "adamw":
-        opt = keras.optimizers.AdamW(lr, weight_decay=wd or 1e-4)
-    elif opt_name == "sgd":
-        opt = keras.optimizers.SGD(lr, momentum=0.9, nesterov=True)
-    else:
-        raise ValueError(f"Unknown optimizer {opt_name}")
-    model.compile(
-        optimizer=opt,
-        loss=keras.losses.CategoricalCrossentropy(from_logits=True, label_smoothing=float(t.get("label_smoothing", 0.0))),
-        metrics=["accuracy", keras.metrics.TopKCategoricalAccuracy(k=3, name="top3")],
-        jit_compile=t.get("jit_compile", "auto"),
-    )
-    return model
+    params = [p for p in model.parameters() if p.requires_grad]
+    name = t.get("optimizer", "adam").lower()
+    if name == "adam":  # eps=1e-7 = Keras Adam default used in the paper
+        return torch.optim.Adam(params, lr=lr, eps=1e-7, weight_decay=wd)
+    if name == "adamw":
+        return torch.optim.AdamW(params, lr=lr, eps=1e-7, weight_decay=wd or 1e-4)
+    if name == "sgd":
+        return torch.optim.SGD(params, lr=lr, momentum=0.9, nesterov=True, weight_decay=wd)
+    raise ValueError(f"Unknown optimizer {name}")
 
 
-def _callbacks(cfg: dict, run_dir: Path, has_val: bool):
-    import keras
+def make_scheduler(opt, cfg: dict, steps_per_epoch: int):
+    import torch
 
     t = cfg["train"]
-    monitor = t.get("monitor", "val_accuracy") if has_val else t.get("monitor", "val_accuracy").replace("val_", "")
-    mode = "min" if "loss" in monitor else "max"
-    cbs = [
-        keras.callbacks.ModelCheckpoint(str(run_dir / "best.weights.h5"), monitor=monitor, mode=mode,
-                                        save_best_only=True, save_weights_only=True, verbose=1),
-        keras.callbacks.CSVLogger(str(run_dir / "history.csv")),
-        keras.callbacks.TerminateOnNaN(),
-    ]
-    if t.get("early_stopping_patience"):
-        cbs.append(keras.callbacks.EarlyStopping(monitor=monitor, mode=mode, restore_best_weights=False,
-                                                 patience=int(t["early_stopping_patience"]), verbose=1))
-    if t.get("reduce_lr_patience") and t.get("lr_schedule", "constant") == "constant":
-        cbs.append(keras.callbacks.ReduceLROnPlateau(monitor=monitor, mode=mode, factor=0.5, verbose=1,
-                                                     patience=int(t["reduce_lr_patience"]), min_lr=1e-7))
-    if t.get("tensorboard"):
-        cbs.append(keras.callbacks.TensorBoard(str(run_dir / "tb")))
-    return cbs
+    if t.get("lr_schedule", "constant") == "cosine":
+        total = max(1, steps_per_epoch * int(t.get("epochs", 15)))
+        min_ratio = float(t.get("min_lr_ratio", 0.01))
+        return "step", torch.optim.lr_scheduler.LambdaLR(
+            opt, lambda s: min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
+    if t.get("reduce_lr_patience"):
+        mode = "min" if "loss" in t.get("monitor", "val_accuracy") else "max"
+        return "plateau", torch.optim.lr_scheduler.ReduceLROnPlateau(
+            opt, mode=mode, factor=0.5, patience=int(t["reduce_lr_patience"]), min_lr=1e-7)
+    return None, None
 
 
-def class_weights(df, num_classes: int) -> dict:
+def class_weights(df, num_classes: int):
     counts = np.bincount(df.loc[df["split"] == "train", "label"], minlength=num_classes).astype(float)
-    w = counts.sum() / (num_classes * np.clip(counts, 1, None))
-    return {i: float(v) for i, v in enumerate(w)}
+    return counts.sum() / (num_classes * np.clip(counts, 1, None))
 
 
 # --------------------------------------------------------------------------- #
-# Inference helpers
+# Epoch loops
 # --------------------------------------------------------------------------- #
-def predict_dataset(model, ds):
-    """Return (y_true, probs). Labels are read from the dataset stream, so they stay aligned."""
-    import tensorflow as tf
+def _autocast(device, enabled: bool):
+    import torch
 
-    @tf.function(reduce_retracing=True)
-    def step(x):
-        return tf.nn.softmax(tf.cast(model(x, training=False), tf.float32), axis=-1)
+    dtype = torch.float16 if device.type == "cuda" else torch.bfloat16
+    return torch.autocast(device_type=device.type, dtype=dtype, enabled=enabled)
 
+
+def run_epoch(model, loader, device, criterion, optimizer=None, scaler=None, scheduler=None,
+              amp: bool = False, verbose: bool = False, desc: str = "") -> dict:
+    """One pass over ``loader``. Trains when ``optimizer`` is given. Returns averaged metrics."""
+    import torch
+
+    train = optimizer is not None
+    model.train(train)
+    sums = {"loss": 0.0, "accuracy": 0.0, "top3": 0.0, "ent_loss": 0.0, "div_loss": 0.0}
+    n = 0
+    it = loader
+    if verbose:
+        from tqdm.auto import tqdm
+
+        it = tqdm(loader, desc=desc, leave=False, dynamic_ncols=True)
+    for x, y in it:
+        if len(y) == 0:
+            continue
+        x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+        with torch.set_grad_enabled(train), _autocast(device, amp):
+            out = model(x)
+            logits = out["logits"].float()
+            loss = criterion(logits, y) + out["aux_loss"]
+        if train:
+            optimizer.zero_grad(set_to_none=True)
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
+        b = len(y)
+        n += b
+        with torch.no_grad():
+            sums["loss"] += float(loss) * b
+            sums["accuracy"] += float((logits.argmax(1) == y).float().sum())
+            k = min(3, logits.shape[1])
+            sums["top3"] += float((logits.topk(k, 1).indices == y[:, None]).any(1).float().sum())
+            for key in ("ent_loss", "div_loss"):
+                if key in out:
+                    sums[key] += float(out[key]) * b
+        if verbose:
+            it.set_postfix(loss=f"{sums['loss'] / n:.4f}", acc=f"{sums['accuracy'] / n:.4f}")
+    return {k: v / max(n, 1) for k, v in sums.items()}
+
+
+def predict_dataset(model, loader, device=None, amp: bool = False):
+    """Return (y_true, probs). Labels come from the loader, so they stay aligned with images."""
+    import torch
+
+    device = device or next(model.parameters()).device
+    model.eval()
     ys, ps = [], []
-    for x, y in ds:
-        ps.append(step(x).numpy())
-        ys.append(np.argmax(y.numpy(), axis=-1))
+    with torch.inference_mode(), _autocast(device, amp):
+        for x, y in loader:
+            if len(y) == 0:
+                continue
+            logits = model(x.to(device, non_blocking=True))["logits"].float()
+            ps.append(torch.softmax(logits, -1).cpu().numpy())
+            ys.append(y.numpy())
     return np.concatenate(ys), np.concatenate(ps)
 
 
-def evaluate_split(model, ds, df_split, class_names, cfg, run_dir: Path, prefix: str) -> dict:
+def evaluate_split(model, loader, df_split, class_names, cfg, run_dir: Path, prefix: str, device=None) -> dict:
     from . import metrics as M
 
-    y_true, probs = predict_dataset(model, ds)
+    y_true, probs = predict_dataset(model, loader, device, bool(get_by_dotted(cfg, "train.amp", False)))
     if len(y_true) != len(df_split):
         log.warning("%s: %d of %d images could not be decoded and were skipped",
                     prefix, len(df_split) - len(y_true), len(df_split))
@@ -194,79 +245,131 @@ def evaluate_split(model, ds, df_split, class_names, cfg, run_dir: Path, prefix:
 # Public API
 # --------------------------------------------------------------------------- #
 def run_experiment(cfg: dict) -> dict:
-    """Train, select the best checkpoint on val, evaluate on val + test. Returns summary dict."""
-    import keras
+    """Train, keep the best checkpoint on val, evaluate it on val + test. Returns summary dict."""
+    import torch
 
     from . import metrics as M
     from .models import build_model, count_params
 
     setup_logging()
-    configure_hardware(cfg)
-    set_seed(int(cfg.get("seed", 42)), bool(get_by_dotted(cfg, "train.deterministic", False)))
+    t = cfg["train"]
+    set_seed(int(cfg.get("seed", 42)), bool(t.get("deterministic", False)))
+    device = get_device(cfg)
+    amp = bool(t.get("amp", False)) and device.type == "cuda"
+    log.info("PyTorch %s | device: %s | amp: %s", torch.__version__, describe_device(device), amp)
 
     run_dir = make_run_dir(cfg)
     save_config(cfg, run_dir / "config.yaml")
     log.info("Run directory: %s", run_dir)
 
-    df, class_names, ds = prepare_data(cfg, run_dir)
+    df, class_names, loaders = prepare_data(cfg, run_dir)
     C = len(class_names)
-    model = build_model(cfg, C)
+    model = build_model(cfg, C).to(device)
     params = count_params(model)
     log.info("Model params: %s", params)
+    if t.get("compile"):
+        model = torch.compile(model)
 
-    steps = None
-    try:
-        steps = int(ds["train"].cardinality().numpy()) if ds["train"] is not None else None
-    except Exception:  # noqa: BLE001  (cardinality is unknown after ignore_errors)
-        steps = None
-    if steps is None or steps < 0:
-        n_train = int((df["split"] == "train").sum())
-        steps = int(np.ceil(n_train / int(cfg["data"].get("batch_size", 32))))
-    compile_model(model, cfg, steps_per_epoch=steps)
+    weight = torch.tensor(class_weights(df, C), dtype=torch.float32, device=device) if t.get("class_weight") else None
+    criterion = torch.nn.CrossEntropyLoss(weight=weight, label_smoothing=float(t.get("label_smoothing", 0.0)))
+    optimizer = make_optimizer(model, cfg)
+    sched_kind, scheduler = make_scheduler(optimizer, cfg, len(loaders["train"]))
+    scaler = torch.amp.GradScaler("cuda") if amp else None
 
-    t = cfg["train"]
-    cw = class_weights(df, C) if t.get("class_weight") else None
+    has_val = loaders["val"] is not None
+    monitor = t.get("monitor", "val_accuracy")
+    if not has_val:
+        monitor = monitor.replace("val_", "")
+    mode_min = "loss" in monitor
+    best, best_epoch, bad_epochs = (math.inf if mode_min else -math.inf), 0, 0
+    patience = t.get("early_stopping_patience")
+    epochs = int(t.get("epochs", 15))
+    verbose = int(t.get("verbose", 1)) > 0
+    history: dict[str, list[float]] = {}
+    csv_path = run_dir / "history.csv"
+
     t0 = time.time()
-    hist = model.fit(ds["train"], validation_data=ds["val"], epochs=int(t.get("epochs", 15)),
-                     callbacks=_callbacks(cfg, run_dir, ds["val"] is not None), class_weight=cw,
-                     shuffle=False,  # the tf.data pipeline already reshuffles every epoch
-                     verbose=int(t.get("verbose", 1)))
+    for epoch in range(1, epochs + 1):
+        te = time.time()
+        logs = run_epoch(model, loaders["train"], device, criterion, optimizer, scaler,
+                         scheduler if sched_kind == "step" else None, amp, verbose, f"epoch {epoch}/{epochs}")
+        if has_val:
+            v = run_epoch(model, loaders["val"], device, criterion, amp=amp, verbose=False)
+            logs.update({f"val_{k}": val for k, val in v.items()})
+        logs["lr"] = optimizer.param_groups[0]["lr"]
+        if not math.isfinite(logs["loss"]):
+            log.error("Loss is %s at epoch %d; stopping", logs["loss"], epoch)
+            break
+        for k, val in logs.items():
+            history.setdefault(k, []).append(float(val))
+        with open(csv_path, "a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["epoch", *logs])
+            if epoch == 1:
+                w.writeheader()
+            w.writerow({"epoch": epoch, **logs})
+
+        score = logs[monitor]
+        improved = score < best if mode_min else score > best
+        if improved:
+            best, best_epoch, bad_epochs = score, epoch, 0
+            torch.save(_state_dict(model), run_dir / "best.pt")
+        else:
+            bad_epochs += 1
+        if sched_kind == "plateau":
+            scheduler.step(score)
+        msg = " - ".join(f"{k}: {v:.4f}" for k, v in logs.items() if k != "lr")
+        log.info("Epoch %d/%d (%.0fs) - %s - lr: %.2e%s", epoch, epochs, time.time() - te, msg, logs["lr"],
+                 f"  * best {monitor}" if improved else "")
+        if patience and bad_epochs >= int(patience):
+            log.info("Early stopping: no %s improvement for %d epochs", monitor, bad_epochs)
+            break
+
     train_time = time.time() - t0
-    model.save_weights(str(run_dir / "last.weights.h5"))
-    history = {k: [float(v) for v in vals] for k, vals in hist.history.items()}
+    torch.save(_state_dict(model), run_dir / "last.pt")
     with open(run_dir / "history.json", "w") as f:
         json.dump(history, f, indent=2)
     M.plot_history(history, run_dir)
 
-    if t.get("restore_best", True) and (run_dir / "best.weights.h5").exists():
-        model.load_weights(str(run_dir / "best.weights.h5"))
-        log.info("Restored best checkpoint for evaluation")
+    if t.get("restore_best", True) and (run_dir / "best.pt").exists():
+        _unwrap(model).load_state_dict(torch.load(run_dir / "best.pt", map_location=device))
+        log.info("Restored best checkpoint (epoch %d, %s = %.4f)", best_epoch, monitor, best)
 
     summary = {"run_dir": str(run_dir), "dataset": cfg["data"].get("name"), "num_classes": C,
                "model": cfg["model"].get("name"), "variant": cfg["model"].get("variant"),
-               "seed": cfg.get("seed"), "params": params, "train_time_s": round(train_time, 1),
-               "epochs_run": len(history.get("loss", []))}
+               "seed": cfg.get("seed"), "params": params, "device": describe_device(device),
+               "train_time_s": round(train_time, 1), "epochs_run": len(history.get("loss", [])),
+               "best_epoch": best_epoch}
     for split in ("val", "test"):
-        if ds[split] is not None:
-            summary[split] = evaluate_split(model, ds[split], df[df["split"] == split], class_names, cfg,
-                                            run_dir, prefix=split)
+        if loaders[split] is not None:
+            summary[split] = evaluate_split(model, loaders[split], df[df["split"] == split], class_names, cfg,
+                                            run_dir, prefix=split, device=device)
     with open(run_dir / "summary.json", "w") as f:
         json.dump(summary, f, indent=2)
-    keras.backend.clear_session()
     return summary
 
 
-def load_run(run_dir: str | os.PathLike, weights: str = "best"):
+def _unwrap(model):
+    return getattr(model, "_orig_mod", model)  # torch.compile wrapper
+
+
+def _state_dict(model):
+    return _unwrap(model).state_dict()
+
+
+def load_run(run_dir: str | os.PathLike, weights: str = "best", device=None):
     """Rebuild the model of a finished run and load its weights. Returns (model, cfg, class_names)."""
+    import torch
+
     from .models import build_model
 
     run_dir = Path(run_dir)
     cfg = load_yaml(run_dir / "config.yaml")
     with open(run_dir / "class_names.json") as f:
         class_names = json.load(f)
+    device = device or get_device(cfg)
     model = build_model(cfg, len(class_names))
-    w = run_dir / f"{weights}.weights.h5"
+    w = run_dir / f"{weights}.pt"
     if not w.exists():
-        w = run_dir / "last.weights.h5"
-    model.load_weights(str(w))
-    return model, cfg, class_names
+        w = run_dir / "last.pt"
+    model.load_state_dict(torch.load(w, map_location="cpu"))
+    return model.to(device).eval(), cfg, class_names

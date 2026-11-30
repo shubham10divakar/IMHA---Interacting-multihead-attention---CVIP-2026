@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "imha"
-version = "1.0.0"
+version = "2.0.0"
 description = "IMHA: Entropy-Guided Iterative Multi-Head Interaction for Fine-Grained Plant Disease Detection (CVIP 2026)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
-  "tensorflow>=2.16,<2.21", "numpy", "pandas", "scikit-learn", "scipy", "matplotlib", "pyyaml", "pillow", "tabulate",
+  "torch>=2.2", "torchvision>=0.17", "numpy", "pandas", "scikit-learn", "scipy", "matplotlib", "pyyaml", "pillow",
+  "tabulate", "tqdm",
 ]
 
 [project.optional-dependencies]

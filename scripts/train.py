@@ -2,7 +2,7 @@
 
     python scripts/train.py --config configs/plantvillage.yaml
     python scripts/train.py --config configs/plantdoc.yaml --set train.epochs=80 model.variant=full
-    python scripts/train.py --config configs/plantvillage.yaml --set model.name=keras_app model.keras_app.arch=DenseNet201
+    python scripts/train.py --config configs/plantvillage.yaml --set model.name=torchvision model.torchvision.arch=DenseNet201
 """
 import argparse
 import json

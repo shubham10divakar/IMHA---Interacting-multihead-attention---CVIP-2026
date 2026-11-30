@@ -3,74 +3,79 @@
 Four residual stages (32, 64, 128, 256 channels; strides 2, 2, 2, 1). The last stage
 uses dilation 2 to enlarge the receptive field without further downsampling.
 Stage-2 and stage-3 maps are resized to the stage-4 resolution and concatenated,
-giving a 28x28x448 map for a 224x224 input (N = 784 tokens).
+giving a 448 x 28 x 28 map for a 224 x 224 input (N = 784 tokens).
+
+Layer hyper-parameters (BatchNorm momentum/eps, Glorot init) follow the Keras defaults
+of the original notebook.
 """
 from __future__ import annotations
 
-import keras
-import tensorflow as tf
-from keras import layers
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+BACKBONE_CHANNELS = 64 + 128 + 256  # channels of the fused multi-scale map
 
 
-@keras.saving.register_keras_serializable(package="imha")
-class SEBlock(layers.Layer):
-    def __init__(self, filters: int, reduction: int = 16, **kwargs):
-        super().__init__(**kwargs)
-        self.filters, self.reduction = filters, reduction
-        self.pool = layers.GlobalAveragePooling2D()
-        self.fc1 = layers.Dense(max(filters // reduction, 1), activation="relu")
-        self.fc2 = layers.Dense(filters, activation="sigmoid")
-
-    def call(self, x):
-        s = self.fc2(self.fc1(self.pool(x)))
-        return x * s[:, None, None, :]
-
-    def get_config(self):
-        return {**super().get_config(), "filters": self.filters, "reduction": self.reduction}
+def keras_bn(c: int) -> nn.BatchNorm2d:
+    # Keras BatchNormalization(momentum=0.99, epsilon=1e-3) == torch momentum 0.01
+    return nn.BatchNorm2d(c, eps=1e-3, momentum=0.01)
 
 
-@keras.saving.register_keras_serializable(package="imha")
-class ResidualBlock(layers.Layer):
-    def __init__(self, filters: int, stride: int = 1, dilation: int = 1, **kwargs):
-        super().__init__(**kwargs)
-        self.filters, self.stride, self.dilation = filters, stride, dilation
-        self.conv1 = layers.Conv2D(filters, 3, strides=stride, padding="same", dilation_rate=dilation)
-        self.bn1 = layers.BatchNormalization()
-        self.conv2 = layers.Conv2D(filters, 3, padding="same", dilation_rate=dilation)
-        self.bn2 = layers.BatchNormalization()
-        self.relu = layers.ReLU()
+def init_keras_(module: nn.Module) -> None:
+    """Glorot-uniform weights and zero biases for every Conv/Linear (Keras defaults)."""
+    for m in module.modules():
+        if isinstance(m, (nn.Conv2d, nn.Linear)):
+            nn.init.xavier_uniform_(m.weight)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+
+class SEBlock(nn.Module):
+    def __init__(self, filters: int, reduction: int = 16):
+        super().__init__()
+        self.fc1 = nn.Linear(filters, max(filters // reduction, 1))
+        self.fc2 = nn.Linear(max(filters // reduction, 1), filters)
+
+    def forward(self, x):
+        s = x.mean(dim=(2, 3))
+        s = torch.sigmoid(self.fc2(F.relu(self.fc1(s))))
+        return x * s[:, :, None, None]
+
+
+class ResidualBlock(nn.Module):
+    def __init__(self, in_ch: int, filters: int, stride: int = 1, dilation: int = 1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(in_ch, filters, 3, stride=stride, padding=dilation, dilation=dilation)
+        self.bn1 = keras_bn(filters)
+        self.conv2 = nn.Conv2d(filters, filters, 3, padding=dilation, dilation=dilation)
+        self.bn2 = keras_bn(filters)
         self.se = SEBlock(filters)
-        self.skip = None
+        self.skip = nn.Conv2d(in_ch, filters, 1, stride=stride) if (in_ch != filters or stride != 1) else None
 
-    def build(self, input_shape):
-        if input_shape[-1] != self.filters or self.stride != 1:
-            self.skip = layers.Conv2D(self.filters, 1, strides=self.stride)
-
-    def call(self, x, training=False):
+    def forward(self, x):
         identity = x if self.skip is None else self.skip(x)
-        out = self.relu(self.bn1(self.conv1(x), training=training))
-        out = self.se(self.bn2(self.conv2(out), training=training))
-        return self.relu(out + identity)
-
-    def get_config(self):
-        return {**super().get_config(), "filters": self.filters, "stride": self.stride, "dilation": self.dilation}
+        out = F.relu(self.bn1(self.conv1(x)))
+        out = self.se(self.bn2(self.conv2(out)))
+        return F.relu(out + identity)
 
 
-@keras.saving.register_keras_serializable(package="imha")
-class OptimizedBackbone(keras.Model):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.block1 = ResidualBlock(32, stride=2, name="stage1")
-        self.block2 = ResidualBlock(64, stride=2, name="stage2")
-        self.block3 = ResidualBlock(128, stride=2, name="stage3")
-        self.block4 = ResidualBlock(256, stride=1, dilation=2, name="stage4")
+class OptimizedBackbone(nn.Module):
+    out_channels = BACKBONE_CHANNELS
 
-    def call(self, x, training=False):
-        f1 = self.block1(x, training=training)
-        f2 = self.block2(f1, training=training)
-        f3 = self.block3(f2, training=training)
-        f4 = self.block4(f3, training=training)
-        size = tf.shape(f4)[1:3]
-        f2_up = tf.cast(tf.image.resize(f2, size), f4.dtype)
-        f3_up = tf.cast(tf.image.resize(f3, size), f4.dtype)
-        return tf.concat([f2_up, f3_up, f4], axis=-1)
+    def __init__(self):
+        super().__init__()
+        self.stage1 = ResidualBlock(3, 32, stride=2)
+        self.stage2 = ResidualBlock(32, 64, stride=2)
+        self.stage3 = ResidualBlock(64, 128, stride=2)
+        self.stage4 = ResidualBlock(128, 256, stride=1, dilation=2)
+
+    def forward(self, x):
+        f2 = self.stage2(self.stage1(x))
+        f3 = self.stage3(f2)
+        f4 = self.stage4(f3)
+        size = f4.shape[-2:]
+        # tf.image.resize(bilinear) == interpolate(bilinear, align_corners=False, antialias=False)
+        f2_up = F.interpolate(f2, size=size, mode="bilinear", align_corners=False)
+        f3_up = F.interpolate(f3, size=size, mode="bilinear", align_corners=False)
+        return torch.cat([f2_up, f3_up, f4], dim=1)

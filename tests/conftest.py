@@ -1,4 +1,3 @@
-import os
 import sys
 from pathlib import Path
 
@@ -7,7 +6,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 
 def _write_images(folder: Path, n: int, color, rng):
@@ -49,8 +47,9 @@ def tiny_cfg(root, tmp_path, **data):
     from imha.config import load_config
 
     cfg = load_config(ROOT / "configs" / "default.yaml")
-    cfg["data"].update({"name": "tiny", "root": str(root), "image_size": 64, "batch_size": 8, **data})
+    cfg["data"].update({"name": "tiny", "root": str(root), "image_size": 64, "batch_size": 8,
+                        "eval_batch_size": 8, "num_workers": 0, **data})
     cfg["model"].update({"feature_dim": 32})
-    cfg["train"].update({"epochs": 2, "verbose": 0, "jit_compile": False})
+    cfg["train"].update({"epochs": 2, "verbose": 0, "device": "cpu"})
     cfg["output"].update({"dir": str(tmp_path / "runs")})
     return cfg

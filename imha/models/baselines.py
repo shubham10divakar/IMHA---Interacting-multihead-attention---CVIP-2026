@@ -1,44 +1,74 @@
-"""ImageNet-pretrained keras.applications baselines (DenseNet / ResNet / ConvNeXt / ...).
+"""ImageNet-pretrained torchvision baselines (DenseNet / ResNet / ConvNeXt / ViT / ...).
 
-Used for the hard-class comparison (paper Table 3). Inputs are RGB in [0, 1] like
-IMHA; each architecture's own `preprocess_input` is applied inside the model.
+Used for the hard-class comparison (paper Table 3). Inputs are RGB in [0, 1] like IMHA;
+ImageNet normalisation happens inside the model. The forward pass returns the same dict
+as IMHANet (with a zero auxiliary loss) so the training loop is model-agnostic.
 """
 from __future__ import annotations
 
-import keras
-from keras import layers
+import torch
+from torch import nn
 
+# name -> (torchvision constructor, attribute path of the final classifier layer)
 _ARCHS = {
-    "DenseNet121": ("densenet", "DenseNet121"),
-    "DenseNet169": ("densenet", "DenseNet169"),
-    "DenseNet201": ("densenet", "DenseNet201"),
-    "ResNet50": ("resnet", "ResNet50"),
-    "ResNet101": ("resnet", "ResNet101"),
-    "ResNet50V2": ("resnet_v2", "ResNet50V2"),
-    "InceptionV3": ("inception_v3", "InceptionV3"),
-    "MobileNetV2": ("mobilenet_v2", "MobileNetV2"),
-    "EfficientNetB0": ("efficientnet", "EfficientNetB0"),
-    "ConvNeXtTiny": ("convnext", "ConvNeXtTiny"),
-    "ConvNeXtSmall": ("convnext", "ConvNeXtSmall"),
+    "DenseNet121": ("densenet121", "classifier"),
+    "DenseNet169": ("densenet169", "classifier"),
+    "DenseNet201": ("densenet201", "classifier"),
+    "ResNet50": ("resnet50", "fc"),
+    "ResNet101": ("resnet101", "fc"),
+    "MobileNetV2": ("mobilenet_v2", "classifier.1"),
+    "EfficientNetB0": ("efficientnet_b0", "classifier.1"),
+    "ConvNeXtTiny": ("convnext_tiny", "classifier.2"),
+    "ConvNeXtSmall": ("convnext_small", "classifier.2"),
+    "ViT-B16": ("vit_b_16", "heads.head"),
+    "SwinT": ("swin_t", "head"),
 }
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
-def build_keras_app(num_classes: int, image_size: int, arch: str = "DenseNet201", weights: str | None = "imagenet",
-                    dropout: float = 0.5, trainable: bool = True) -> keras.Model:
-    if arch not in _ARCHS:
-        raise ValueError(f"Unknown keras_app.arch {arch!r}; choose from {sorted(_ARCHS)}")
-    module_name, ctor_name = _ARCHS[arch]
-    module = getattr(keras.applications, module_name)
-    ctor = getattr(keras.applications, ctor_name)
+def _set_module(root: nn.Module, path: str, new: nn.Module):
+    parts = path.split(".")
+    parent = root
+    for p in parts[:-1]:
+        parent = parent[int(p)] if p.isdigit() else getattr(parent, p)
+    last = parts[-1]
+    if last.isdigit():
+        parent[int(last)] = new
+    else:
+        setattr(parent, last, new)
 
-    inp = keras.Input((image_size, image_size, 3), name="image")
-    x = layers.Rescaling(255.0)(inp)
-    x = layers.Lambda(module.preprocess_input, name="preprocess")(x)
-    base = ctor(include_top=False, weights=weights, input_shape=(image_size, image_size, 3))
-    base.trainable = trainable
-    x = base(x)
-    x = layers.GlobalAveragePooling2D()(x)
-    if dropout > 0:
-        x = layers.Dropout(dropout)(x)
-    out = layers.Dense(num_classes, dtype="float32", name="classifier")(x)
-    return keras.Model(inp, out, name=f"{arch}_baseline")
+
+def _get_module(root: nn.Module, path: str) -> nn.Module:
+    m = root
+    for p in path.split("."):
+        m = m[int(p)] if p.isdigit() else getattr(m, p)
+    return m
+
+
+class TorchvisionBaseline(nn.Module):
+    def __init__(self, num_classes: int, arch: str = "DenseNet201", weights: str | None = "imagenet",
+                 dropout: float = 0.5, trainable: bool = True):
+        super().__init__()
+        import torchvision
+
+        if arch not in _ARCHS:
+            raise ValueError(f"Unknown keras_app/torchvision arch {arch!r}; choose from {sorted(_ARCHS)}")
+        ctor_name, head_path = _ARCHS[arch]
+        w = "DEFAULT" if weights in ("imagenet", "DEFAULT", True) else None
+        self.net = getattr(torchvision.models, ctor_name)(weights=w)
+        if not trainable:
+            for p in self.net.parameters():
+                p.requires_grad_(False)
+        old = _get_module(self.net, head_path)
+        new = nn.Linear(old.in_features, num_classes)
+        _set_module(self.net, head_path, nn.Sequential(nn.Dropout(dropout), new) if dropout > 0 else new)
+        self.register_buffer("mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1), persistent=False)
+
+    def forward(self, x):
+        logits = self.net((x - self.mean) / self.std).float()
+        return {"logits": logits, "aux_loss": logits.new_zeros(()), "attentions": [], "entropies": []}
+
+
+ARCHS = sorted(_ARCHS)

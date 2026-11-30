@@ -16,15 +16,17 @@ data:
   drop_classes_missing_in_test: false
   image_size: 224
   batch_size: 8              # notebook: 8
-  cache: false               # true = RAM, or a file path
+  eval_batch_size: 32
+  num_workers: auto           # DataLoader workers (auto = min(8, CPU cores))
   augment:                   # notebook: ImageDataGenerator(rotation_range=20, zoom_range=0.2)
+                             # brightness / contrast (ColorJitter) are also supported
     rotation_deg: 20
     zoom: 0.2
     hflip: false
     vflip: false
 
 model:
-  name: imha                 # imha | keras_app
+  name: imha                 # imha | torchvision
   variant: full              # baseline | mha | entropy | iterative | full   (ablation rows, Table 1)
   num_heads: 4               # K
   num_iterations: 3          # T
@@ -36,8 +38,8 @@ model:
   diversity_reduction: mean  # mean over K x K entries (notebook) | frobenius (paper Eq. 13)
   diversity_on: last         # last iteration (notebook) | all iterations
   dropout: 0.0
-  keras_app:                 # used when name == keras_app
-    arch: DenseNet201
+  torchvision:               # used when name == torchvision (ImageNet-pretrained baselines)
+    arch: DenseNet201        # DenseNet121/169/201, ResNet50/101, ConvNeXtTiny/Small, ViT-B16, SwinT, ...
     weights: imagenet
     dropout: 0.5
     trainable: true
@@ -45,7 +47,7 @@ model:
 train:
   epochs: 15                 # notebook: 15
   lr: 1.0e-4                 # notebook: Adam(1e-4)
-  optimizer: adam            # adam | adamw | sgd
+  optimizer: adam            # adam | adamw | sgd   (Adam eps=1e-7, the Keras default)
   weight_decay: 0.0
   lr_schedule: constant      # constant | cosine
   label_smoothing: 0.0
@@ -54,10 +56,10 @@ train:
   early_stopping_patience: null
   reduce_lr_patience: null
   restore_best: true         # evaluate the best-val checkpoint (notebook evaluated the last epoch)
-  mixed_precision: false
-  jit_compile: auto
+  amp: false                 # CUDA mixed precision (entropy / softmax stay fp32)
+  compile: false             # torch.compile
+  device: auto               # auto | cuda | cuda:1 | mps | cpu
   deterministic: false
-  tensorboard: false
   verbose: 1
 
 eval:

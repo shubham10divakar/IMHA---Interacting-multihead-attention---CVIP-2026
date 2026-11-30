@@ -9,6 +9,9 @@ __pycache__/
 data/
 runs/
 splits/
+*.pt
+*.pt2
+*.pth
 *.weights.h5
 *.keras
 *.h5

@@ -1,6 +1,8 @@
 # IMHA: Entropy-Guided Iterative Multi-Head Interaction for Fine-Grained Plant Disease Detection
 
-**Accepted at CVIP 2026.** Official TensorFlow/Keras implementation.
+**Accepted at CVIP 2026.** Official PyTorch implementation. The paper's results were produced with
+the original TensorFlow/Keras notebook; that version of this repo is kept under the
+[`tf-v1.0`](https://github.com/shubham10divakar/IMHA---Interacting-multihead-attention---CVIP-2026/tree/tf-v1.0) tag.
 
 IMHA coordinates attention heads with entropy-guided token weighting, gated iterative refinement and
 a diversity loss, so the heads focus on different regions instead of the same one.
@@ -16,11 +18,13 @@ a diversity loss, so the heads focus on different regions instead of the same on
 ## Setup
 
 ```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126   # GPU build (skip for CPU)
 pip install -r requirements.txt
 bash scripts/download_data.sh     # PlantVillage + PlantDoc into ./data (Apple = PlantVillage Apple___* classes)
 ```
 
-On Windows, create the virtual environment at a short path such as `C:\venvs\imha`, or TensorFlow fails to import because of its long file paths.
+The CUDA build also works on native Windows. If the repo lives in a deep folder, create the
+virtual environment at a short path (e.g. `C:\venvs\imha`), because Windows limits file paths to 260 characters.
 
 ## Train
 
@@ -37,7 +41,7 @@ python scripts/train.py --config configs/plantdoc.yaml
 python scripts/train.py --config configs/apple.yaml
 ```
 
-Override any config key with `--set`, e.g. `--set train.epochs=25 data.batch_size=16`.
+Override any config key with `--set`, e.g. `--set train.epochs=25 data.batch_size=16 train.amp=true`.
 Each run saves `test_metrics.json`, checkpoints, the confusion matrix, the ROC curve and training curves to `runs/<dataset>/imha-full_<timestamp>/`.
 
 ## Kaggle

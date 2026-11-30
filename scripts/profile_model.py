@@ -10,7 +10,7 @@ import pandas as pd
 
 from imha.analysis import profile_latency
 from imha.config import load_config
-from imha.engine import configure_hardware, setup_logging
+from imha.engine import describe_device, get_device, setup_logging
 from imha.models import build_model, count_params
 
 if __name__ == "__main__":
@@ -23,7 +23,8 @@ if __name__ == "__main__":
     a = p.parse_args()
     setup_logging()
     cfg = load_config(a.config, a.set)
-    configure_hardware(cfg)
+    device = get_device(cfg)
+    print(f"device: {describe_device(device)}")
     size = int(cfg["data"]["image_size"])
     variants = [("Backbone only (GAP + FC)", {"variant": "baseline"})]
     variants += [(f"IMHA (T={t})", {"variant": "full", "num_iterations": t}) for t in a.iterations]
@@ -31,7 +32,7 @@ if __name__ == "__main__":
     for label, over in variants:
         c = copy.deepcopy(cfg)
         c["model"].update({"name": "imha", **over})
-        m = build_model(c, a.num_classes)
+        m = build_model(c, a.num_classes).to(device)
         pc = count_params(m)
         lat = profile_latency(m, size, a.batch_size, runs=a.runs)
         rows.append({"model": label, "params_M": round(pc["total"] / 1e6, 3),

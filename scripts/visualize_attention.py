@@ -13,7 +13,7 @@ import _bootstrap  # noqa: F401
 import numpy as np
 import pandas as pd
 
-from imha.analysis import attention_maps, ensure_dir, head_similarity, load_images, plot_attention
+from imha.analysis import attention_maps, ensure_dir, head_similarity, load_images, plot_attention, to_hwc
 from imha.engine import load_run
 
 if __name__ == "__main__":
@@ -41,7 +41,7 @@ if __name__ == "__main__":
     for i, (path, lab) in enumerate(zip(paths, labels)):
         pred = names[int(np.argmax(maps["probs"][i]))]
         title = f"pred: {pred} ({maps['probs'][i].max():.3f})" + (f"   true: {lab}" if lab else "")
-        plot_attention(x[i], maps, i, title, out / f"{i:02d}_{Path(path).stem}.png")
+        plot_attention(to_hwc(x[i]), maps, i, title, out / f"{i:02d}_{Path(path).stem}.png")
     sim = head_similarity(maps["attentions"][-1])
     K = sim.shape[0]
     heads = [f"head{k + 1}" for k in range(K)]

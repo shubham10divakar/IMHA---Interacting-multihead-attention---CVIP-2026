@@ -11,15 +11,18 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 
-def attention_maps(model, images: np.ndarray):
-    """images: (B,H,W,3) in [0,1]. Returns dict with per-iteration maps (B,K,H',W') and probs."""
-    import tensorflow as tf
+def attention_maps(model, images):
+    """images: (B,3,H,W) tensor in [0,1]. Returns per-iteration maps (B,K,H',W'), entropies, probs."""
+    import torch
 
-    out = model.forward(tf.convert_to_tensor(images, tf.float32), training=False)
-    gh, gw = [int(v) for v in out["grid"].numpy()]
-    att = [a.numpy().reshape(a.shape[0], a.shape[1], gh, gw) for a in out["attentions"]]
-    ent = [e.numpy().reshape(e.shape[0], e.shape[1], gh, gw) for e in out["entropies"]]
-    probs = tf.nn.softmax(out["logits"], -1).numpy()
+    device = next(model.parameters()).device
+    model.eval()
+    with torch.inference_mode():
+        out = model(images.to(device))
+    gh, gw = out["grid"]
+    att = [a.float().cpu().numpy().reshape(a.shape[0], a.shape[1], gh, gw) for a in out["attentions"]]
+    ent = [e.float().cpu().numpy().reshape(e.shape[0], e.shape[1], gh, gw) for e in out["entropies"]]
+    probs = torch.softmax(out["logits"].float(), -1).cpu().numpy()
     return {"attentions": att, "entropies": ent, "probs": probs, "grid": (gh, gw)}
 
 
@@ -30,10 +33,16 @@ def head_similarity(attention: np.ndarray) -> np.ndarray:
     return np.einsum("bkn,bjn->bkj", a, a).mean(0)
 
 
-def plot_attention(image: np.ndarray, maps: dict, idx: int, title: str, path):
-    """One row per refinement iteration: image, K head maps, mean entropy map."""
-    import tensorflow as tf
+def _upsample(m: np.ndarray, size) -> np.ndarray:
+    import torch
+    import torch.nn.functional as F
 
+    t = torch.from_numpy(np.ascontiguousarray(m, dtype=np.float32))[None, None]
+    return F.interpolate(t, size=size, mode="bilinear", align_corners=False)[0, 0].numpy()
+
+
+def plot_attention(image: np.ndarray, maps: dict, idx: int, title: str, path):
+    """image: (H,W,3) in [0,1]. One row per refinement iteration: image, K head maps, mean entropy."""
     T = len(maps["attentions"])
     K = maps["attentions"][0].shape[1]
     has_ent = bool(maps["entropies"])
@@ -45,16 +54,12 @@ def plot_attention(image: np.ndarray, maps: dict, idx: int, title: str, path):
         axes[t, 0].set_title("input" if t == 0 else "", fontsize=9)
         axes[t, 0].set_ylabel(f"iter {t + 1}", fontsize=9)
         for k in range(K):
-            m = maps["attentions"][t][idx, k]
-            up = tf.image.resize(m[..., None], (H, W), method="bilinear").numpy()[..., 0]
             ax = axes[t, 1 + k]
             ax.imshow(image)
-            ax.imshow(up, cmap="jet", alpha=0.5)
+            ax.imshow(_upsample(maps["attentions"][t][idx, k], (H, W)), cmap="jet", alpha=0.5)
             ax.set_title(f"head {k + 1}", fontsize=9)
         if has_ent:
-            e = maps["entropies"][t][idx].mean(0)
-            up = tf.image.resize(e[..., None], (H, W)).numpy()[..., 0]
-            axes[t, -1].imshow(up, cmap="magma_r")
+            axes[t, -1].imshow(_upsample(maps["entropies"][t][idx].mean(0), (H, W)), cmap="magma_r")
             axes[t, -1].set_title("entropy (mean)", fontsize=9)
     for ax in axes.ravel():
         ax.set_xticks([])
@@ -65,22 +70,32 @@ def plot_attention(image: np.ndarray, maps: dict, idx: int, title: str, path):
     plt.close(fig)
 
 
-def profile_latency(model, image_size: int = 224, batch_size: int = 1, warmup: int = 10, runs: int = 100) -> dict:
-    """Average forward latency (ms / image) of a compiled inference function."""
-    import tensorflow as tf
+def profile_latency(model, image_size: int = 224, batch_size: int = 1, warmup: int = 10, runs: int = 100,
+                    device=None) -> dict:
+    """Average forward latency (ms / image) in eval mode."""
+    import torch
 
-    x = tf.random.uniform((batch_size, image_size, image_size, 3))
-    fn = tf.function(lambda v: model(v, training=False), jit_compile=False)
-    for _ in range(warmup):
-        fn(x).numpy()
-    times = []
-    for _ in range(runs):
-        t0 = time.perf_counter()
-        fn(x).numpy()
-        times.append(time.perf_counter() - t0)
+    device = device or next(model.parameters()).device
+    model.eval().to(device)
+    x = torch.rand(batch_size, 3, image_size, image_size, device=device)
+
+    def sync():
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+
+    with torch.inference_mode():
+        for _ in range(warmup):
+            model(x)
+        sync()
+        times = []
+        for _ in range(runs):
+            t0 = time.perf_counter()
+            model(x)
+            sync()
+            times.append(time.perf_counter() - t0)
     times = np.array(times) * 1000 / batch_size
     return {"ms_per_img_mean": float(times.mean()), "ms_per_img_std": float(times.std()),
-            "ms_per_img_p50": float(np.median(times)), "batch_size": batch_size}
+            "ms_per_img_p50": float(np.median(times)), "batch_size": batch_size, "device": device.type}
 
 
 def plot_sensitivity(results: dict, defaults: dict, path, metric_label="Val macro-F1 (%)"):
@@ -107,10 +122,18 @@ def plot_sensitivity(results: dict, defaults: dict, path, metric_label="Val macr
     plt.close(fig)
 
 
-def load_images(paths, image_size: int) -> np.ndarray:
+def load_images(paths, image_size: int):
+    """Stack images into a (B,3,H,W) tensor in [0,1] using the evaluation preprocessing."""
+    import torch
+
     from .data import load_image
 
-    return np.stack([load_image(str(p), image_size).numpy() for p in paths])
+    return torch.stack([load_image(str(p), image_size) for p in paths])
+
+
+def to_hwc(x) -> np.ndarray:
+    """(3,H,W) tensor -> (H,W,3) numpy for plotting."""
+    return x.permute(1, 2, 0).cpu().numpy()
 
 
 def ensure_dir(p) -> Path:

@@ -23,7 +23,7 @@ fi
 if has baselines; then   # hard-class comparison (Table 3)
   for arch in DenseNet201 ResNet50 ConvNeXtTiny; do
     $PY scripts/train.py --config configs/plantvillage.yaml \
-      --set model.name=keras_app model.keras_app.arch=$arch output.run_name=$arch $EXTRA
+      --set model.name=torchvision model.torchvision.arch=$arch output.run_name=$arch $EXTRA
   done
 fi
 

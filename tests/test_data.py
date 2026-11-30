@@ -53,13 +53,13 @@ def test_split_file_reuse(folder_dataset, tmp_path):
 
 def test_dataset_batches(folder_dataset):
     df, names = build_split({"root": str(folder_dataset)}, seed=0)
-    dcfg = {"image_size": 32, "batch_size": 4, "augment": {"rotation_deg": 20, "zoom": 0.2}}
+    dcfg = {"image_size": 32, "batch_size": 4, "num_workers": 0, "augment": {"rotation_deg": 20, "zoom": 0.2}}
     x, y = next(iter(make_dataset(df[df.split == "train"], len(names), dcfg, training=True, seed=0)))
-    assert x.shape == (4, 32, 32, 3) and y.shape == (4, 3)
-    assert 0.0 <= float(x.numpy().min()) and float(x.numpy().max()) <= 1.0
+    assert x.shape == (4, 3, 32, 32) and y.shape == (4,)
+    assert 0.0 <= float(x.min()) and float(x.max()) <= 1.0
     # eval pipeline: no augmentation, deterministic order, labels aligned with the manifest
     part = df[df.split == "test"]
-    ys = np.concatenate([np.argmax(b[1].numpy(), 1) for b in make_dataset(part, len(names), dcfg, False, 0)])
+    ys = np.concatenate([b[1].numpy() for b in make_dataset(part, len(names), dcfg, False, 0)])
     assert ys.tolist() == part["label"].tolist()
 
 
@@ -70,3 +70,14 @@ def test_config_inheritance_and_overrides():
     assert cfg["train"]["epochs"] == 3 and cfg["model"]["temperature"] == 0.5
     assert isinstance(cfg["train"]["lr"], float) and cfg["train"]["lr"] == 1e-3
     assert apply_overrides({}, ["a.b=[1, 2]"]) == {"a": {"b": [1, 2]}}
+
+
+def test_unreadable_image_is_skipped(folder_dataset, tmp_path):
+    df, names = build_split({"root": str(folder_dataset)}, seed=0)
+    part = df[df.split == "test"].copy()
+    bad = tmp_path / "broken.jpg"
+    bad.write_bytes(b"not a jpeg")
+    part = pd.concat([part, part.iloc[[0]].assign(path=str(bad))], ignore_index=True)
+    dcfg = {"image_size": 32, "batch_size": 4, "num_workers": 0}
+    ys = np.concatenate([b[1].numpy() for b in make_dataset(part, len(names), dcfg, False, 0)])
+    assert ys.tolist() == part["label"].tolist()[:-1]  # broken file dropped, the rest aligned

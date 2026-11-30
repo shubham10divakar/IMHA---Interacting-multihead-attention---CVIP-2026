@@ -1,4 +1,4 @@
-"""Dataset discovery, reproducible stratified splitting and tf.data pipelines.
+"""Dataset discovery, reproducible stratified splitting and PyTorch data loaders.
 
 Supported on-disk layouts (``data.layout``):
 
@@ -189,67 +189,114 @@ def summarize_split(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- #
-# tf.data
+# PyTorch Dataset / DataLoader
 # --------------------------------------------------------------------------- #
-def _augmenter(aug_cfg: dict, seed: int):
-    import keras
+def build_transform(data_cfg: dict, training: bool):
+    """PIL image -> float tensor (3,H,W) in [0, 1]. Augmentation only for training.
 
-    layers = []
-    if aug_cfg.get("hflip"):
-        layers.append(keras.layers.RandomFlip("horizontal", seed=seed))
-    if aug_cfg.get("vflip"):
-        layers.append(keras.layers.RandomFlip("vertical", seed=seed))
-    rot = float(aug_cfg.get("rotation_deg", 0) or 0)
-    if rot > 0:  # ImageDataGenerator(rotation_range=20) == +/-20 degrees
-        layers.append(keras.layers.RandomRotation(rot / 360.0, fill_mode="nearest", seed=seed))
-    zoom = float(aug_cfg.get("zoom", 0) or 0)
-    if zoom > 0:  # ImageDataGenerator(zoom_range=0.2) == scale in [0.8, 1.2]
-        layers.append(keras.layers.RandomZoom((-zoom, zoom), fill_mode="nearest", seed=seed))
-    if aug_cfg.get("brightness"):
-        layers.append(keras.layers.RandomBrightness(float(aug_cfg["brightness"]), value_range=(0, 1), seed=seed))
-    if aug_cfg.get("contrast"):
-        layers.append(keras.layers.RandomContrast(float(aug_cfg["contrast"]), seed=seed))
-    if not layers:
-        return None
-    return keras.Sequential(layers, name="augment")
+    Mirrors ImageDataGenerator(rotation_range=20, zoom_range=0.2): rotation in [-20, 20] deg
+    and isotropic scale in [0.8, 1.2]. Out-of-image pixels are filled with black.
+    """
+    from torchvision import transforms as T
+
+    size = int(data_cfg.get("image_size", 224))
+    ops = [T.Resize((size, size), interpolation=T.InterpolationMode.BILINEAR, antialias=True)]
+    if training:
+        aug = data_cfg.get("augment") or {}
+        if aug.get("hflip"):
+            ops.append(T.RandomHorizontalFlip())
+        if aug.get("vflip"):
+            ops.append(T.RandomVerticalFlip())
+        rot, zoom = float(aug.get("rotation_deg", 0) or 0), float(aug.get("zoom", 0) or 0)
+        if rot > 0 or zoom > 0:
+            ops.append(T.RandomAffine(degrees=rot, scale=(1 - zoom, 1 + zoom) if zoom > 0 else None,
+                                      interpolation=T.InterpolationMode.BILINEAR))
+        if aug.get("brightness") or aug.get("contrast"):
+            ops.append(T.ColorJitter(brightness=float(aug.get("brightness") or 0),
+                                     contrast=float(aug.get("contrast") or 0)))
+    ops.append(T.ToTensor())
+    return T.Compose(ops)
 
 
 def load_image(path, image_size: int):
-    import tensorflow as tf
+    """Load one image exactly like the evaluation pipeline: RGB, resized, (3,H,W) in [0, 1]."""
+    from PIL import Image
 
-    raw = tf.io.read_file(path)
-    img = tf.io.decode_image(raw, channels=3, expand_animations=False)
-    img = tf.image.resize(img, (image_size, image_size), method="bilinear")
-    img = tf.cast(img, tf.float32) / 255.0  # model inputs are always RGB in [0, 1]
-    img.set_shape((image_size, image_size, 3))
-    return img
+    with Image.open(path) as im:
+        return build_transform({"image_size": image_size}, training=False)(im.convert("RGB"))
+
+
+class ImageDataset:
+    """(image, label) pairs from a split DataFrame. Unreadable files yield None and are
+    dropped by `collate_skip_none`, so labels always stay aligned with their images."""
+
+    def __init__(self, df: pd.DataFrame, transform):
+        self.paths = df["path"].astype(str).tolist()
+        self.labels = df["label"].astype(int).tolist()
+        self.transform = transform
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __getitem__(self, i):
+        from PIL import Image
+
+        try:
+            with Image.open(self.paths[i]) as im:
+                x = self.transform(im.convert("RGB"))
+        except Exception as e:  # noqa: BLE001
+            log.warning("Skipping unreadable image %s (%s)", self.paths[i], e)
+            return None
+        return x, self.labels[i]
+
+
+def collate_skip_none(batch):
+    import torch
+
+    batch = [b for b in batch if b is not None]
+    if not batch:
+        return torch.empty(0, 3, 1, 1), torch.empty(0, dtype=torch.long)
+    xs, ys = zip(*batch)
+    return torch.stack(xs), torch.tensor(ys, dtype=torch.long)
+
+
+def _worker_init(worker_id):
+    import random
+
+    import torch
+
+    s = torch.initial_seed() % 2**32
+    np.random.seed(s)
+    random.seed(s)
 
 
 def make_dataset(df: pd.DataFrame, num_classes: int, data_cfg: dict, training: bool, seed: int):
-    import tensorflow as tf
+    """Return a DataLoader yielding (x: float (B,3,H,W) in [0,1], y: long (B,))."""
+    import os
 
-    size = int(data_cfg.get("image_size", 224))
-    bs = int(data_cfg.get("batch_size", 32))
-    paths = df["path"].astype(str).to_numpy()
-    labels = df["label"].to_numpy().astype(np.int32)
+    import torch
+    from torch.utils.data import DataLoader
 
-    ds = tf.data.Dataset.from_tensor_slices((paths, labels))
-    if training:
-        ds = ds.shuffle(len(paths), seed=seed, reshuffle_each_iteration=True)
-    ds = ds.map(lambda p, y: (load_image(p, size), tf.one_hot(y, num_classes)),
-                num_parallel_calls=tf.data.AUTOTUNE, deterministic=not training)
-    # A corrupt file should not kill a 3h run. Labels travel with images, so dropping a
-    # sample never misaligns evaluation. evaluate.py warns if fewer samples come back
-    # than were listed; run `scripts/prepare_data.py --verify` to find the culprits.
-    ds = ds.ignore_errors()
-    if data_cfg.get("cache"):
-        ds = ds.cache(data_cfg["cache"] if isinstance(data_cfg["cache"], str) else "")
-    ds = ds.batch(bs, drop_remainder=False)
-    if training:
-        aug = _augmenter(data_cfg.get("augment") or {}, seed)
-        if aug is not None:
-            ds = ds.map(lambda x, y: (aug(x, training=True), y), num_parallel_calls=tf.data.AUTOTUNE)
-    return ds.prefetch(tf.data.AUTOTUNE)
+    workers = data_cfg.get("num_workers")
+    if workers is None or workers == "auto":
+        workers = min(8, os.cpu_count() or 1)
+    workers = int(workers)
+    g = torch.Generator()
+    g.manual_seed(int(seed))
+    bs = int(data_cfg.get("batch_size", 32)) if training else int(data_cfg.get("eval_batch_size") or
+                                                                    data_cfg.get("batch_size", 32))
+    return DataLoader(
+        ImageDataset(df, build_transform(data_cfg, training)),
+        batch_size=bs,
+        shuffle=training,
+        num_workers=workers,
+        pin_memory=torch.cuda.is_available(),
+        persistent_workers=workers > 0,
+        worker_init_fn=_worker_init,
+        generator=g,
+        collate_fn=collate_skip_none,
+        drop_last=False,
+    )
 
 
 def verify_images(paths, max_workers: int = 8) -> list[str]:

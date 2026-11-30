@@ -6,7 +6,7 @@ Compare against another model trained on the same split with the same seeds:
 
     python scripts/multiseed.py --config configs/plantvillage.yaml \
         --compare-config configs/plantvillage.yaml \
-        --compare-set model.name=keras_app model.keras_app.arch=DenseNet201
+        --compare-set model.name=torchvision model.torchvision.arch=DenseNet201
 """
 import argparse
 

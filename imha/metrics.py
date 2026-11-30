@@ -45,7 +45,9 @@ def compute_metrics(y_true: np.ndarray, probs: np.ndarray, class_names: list[str
     for k in (2, 3, 5):
         if k < C:
             out[f"top{k}_accuracy"] = float(top_k_accuracy_score(y_true, probs, k=k, labels=labels))
-    if len(present) > 1:
+    if len(present) == 2:  # sklearn's multi-class path rejects the binary case
+        out["macro_roc_auc"] = float(roc_auc_score(y_true == present[1], probs[:, present[1]]))
+    elif len(present) > 2:
         try:
             out["macro_roc_auc"] = float(roc_auc_score(
                 y_true, probs[:, present] / probs[:, present].sum(1, keepdims=True),

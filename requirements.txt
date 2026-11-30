@@ -1,6 +1,7 @@
-# Tested with Python 3.12, TensorFlow 2.20, Keras 3.15.
-# GPU: Linux / WSL2 / Kaggle -> `pip install "tensorflow[and-cuda]"`. Native Windows TF is CPU-only.
-tensorflow>=2.16,<2.21
+# Tested with Python 3.12, PyTorch 2.14, torchvision 0.29 (CUDA 12.6 and CPU).
+# For a specific CUDA build: pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+torch>=2.2
+torchvision>=0.17
 numpy
 pandas
 scikit-learn
@@ -9,4 +10,5 @@ matplotlib
 pyyaml
 pillow
 tabulate
+tqdm
 pytest
