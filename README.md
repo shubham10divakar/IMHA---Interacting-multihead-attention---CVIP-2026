@@ -61,6 +61,10 @@ python scripts/multiseed.py           --config configs/plantvillage.yaml --seeds
 python scripts/profile_model.py       --config configs/plantvillage.yaml
 ```
 
+## License
+
+The code is released under the [MIT License](LICENSE). The datasets keep their own licenses; see the PlantVillage and PlantDoc repositories.
+
 ## Citation
 
 ```bibtex
