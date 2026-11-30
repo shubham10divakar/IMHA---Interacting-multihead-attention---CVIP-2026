@@ -5,7 +5,7 @@ _base_: default.yaml
 
 data:
   name: plantdoc
-  root: data/PlantDoc-Dataset
+  root: "D:/D/my docs/my docs/ideas/attention based works/Datasets/plantodc"
   layout: split
   split: {train: 0.9, val: 0.1}       # applied to the official train/ only
   # The repo's train/ has 28 class folders but test/ has 27; the paper reports 27 classes,

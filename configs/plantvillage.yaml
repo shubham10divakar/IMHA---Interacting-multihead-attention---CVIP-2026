@@ -5,7 +5,7 @@ _base_: default.yaml
 
 data:
   name: plantvillage
-  root: data/PlantVillage-Dataset/raw/color
+  root: "D:/D/my docs/my docs/ideas/attention based works/Datasets/plantvillage/color"
   layout: folder
   split: {train: 0.8, val: 0.1, test: 0.1}
 

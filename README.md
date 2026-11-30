@@ -28,7 +28,9 @@ virtual environment at a short path (e.g. `C:\venvs\imha`), because Windows limi
 
 ## Train
 
-Each command trains one dataset and evaluates the best checkpoint on its test split:
+Dataset locations are set by `data.root` in `configs/plantvillage.yaml`, `configs/plantdoc.yaml` and
+`configs/apple.yaml`. Edit those once for your machine. Each command trains one dataset and evaluates
+the best checkpoint on its test split:
 
 ```bash
 # PlantVillage (38 classes, 15 epochs)
