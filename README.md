@@ -24,14 +24,21 @@ On Windows, create the virtual environment at a short path such as `C:\venvs\imh
 
 ## Train
 
+Each command trains one dataset and evaluates the best checkpoint on its test split:
+
 ```bash
+# PlantVillage (38 classes, 15 epochs)
 python scripts/train.py --config configs/plantvillage.yaml
+
+# PlantDoc (27 classes, up to 60 epochs, early stopping)
 python scripts/train.py --config configs/plantdoc.yaml
+
+# Apple Leaf Disease (4 classes, up to 40 epochs, early stopping)
 python scripts/train.py --config configs/apple.yaml
 ```
 
-Override any config key with `--set`, e.g. `--set data.root=/kaggle/input/... train.epochs=25`.
-Each run saves its checkpoints, metrics, confusion matrix, ROC curve and training curves to `runs/<dataset>/`.
+Override any config key with `--set`, e.g. `--set train.epochs=25 data.batch_size=16`.
+Each run saves `test_metrics.json`, checkpoints, the confusion matrix, the ROC curve and training curves to `runs/<dataset>/imha-full_<timestamp>/`.
 
 ## Kaggle
 
@@ -42,12 +49,18 @@ Each run saves its checkpoints, metrics, confusion matrix, ROC curve and trainin
 ```bash
 !git clone https://github.com/shubham10divakar/IMHA---Interacting-multihead-attention---CVIP-2026.git imha
 %cd imha
-!python scripts/train.py --config configs/plantvillage.yaml \
-    --set data.root=/kaggle/input/datasets/shubhamdivakar/plantvillagefulldataset/PlantVillage-Dataset-master/raw/color \
-          output.dir=/kaggle/working/runs
+
+# PlantVillage
+!python scripts/train.py --config configs/plantvillage.yaml --set data.root=/kaggle/input/datasets/shubhamdivakar/plantvillagefulldataset/PlantVillage-Dataset-master/raw/color output.dir=/kaggle/working/runs
+
+# PlantDoc (data.root = the folder that contains train/ and test/)
+!python scripts/train.py --config configs/plantdoc.yaml --set data.root=/kaggle/input/<plantdoc-dataset>/PlantDoc-Dataset output.dir=/kaggle/working/runs
+
+# Apple (uses the Apple___* classes from the same PlantVillage folder)
+!python scripts/train.py --config configs/apple.yaml --set data.root=/kaggle/input/datasets/shubhamdivakar/plantvillagefulldataset/PlantVillage-Dataset-master/raw/color output.dir=/kaggle/working/runs
 ```
 
-For PlantDoc, use `configs/plantdoc.yaml` with `data.root` pointing at the folder that contains `train/` and `test/`. `notebooks/kaggle_runner.ipynb` has the steps for all three datasets.
+`notebooks/kaggle_runner.ipynb` has the same steps as notebook cells.
 
 ## More
 
