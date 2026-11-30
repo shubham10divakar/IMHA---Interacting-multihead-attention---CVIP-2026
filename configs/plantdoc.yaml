@@ -1,0 +1,18 @@
+# PlantDoc (Singh et al., 2020): 2,598 in-the-wild images, 13 species.
+# Source: https://github.com/pratikkayal/PlantDoc-Dataset  (train/ and test/ folders)
+# The official test split is kept as the test set; 10% of train is held out for validation.
+_base_: default.yaml
+
+data:
+  name: plantdoc
+  root: data/PlantDoc-Dataset
+  layout: split
+  split: {train: 0.9, val: 0.1}       # applied to the official train/ only
+  # The repo's train/ has 28 class folders but test/ has 27; the paper reports 27 classes,
+  # so classes with no test images are dropped.
+  drop_classes_missing_in_test: true
+
+train:
+  epochs: 60                          # not fixed by the notebook; small dataset trained from scratch
+  early_stopping_patience: 15
+  reduce_lr_patience: 6

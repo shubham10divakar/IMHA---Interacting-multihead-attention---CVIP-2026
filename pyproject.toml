@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "imha"
+version = "1.0.0"
+description = "IMHA: Entropy-Guided Iterative Multi-Head Interaction for Fine-Grained Plant Disease Detection (CVIP 2026)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "tensorflow>=2.16,<2.21", "numpy", "pandas", "scikit-learn", "scipy", "matplotlib", "pyyaml", "pillow", "tabulate",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["imha*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]

@@ -1,0 +1,26 @@
+# Apple Leaf Disease: 3,171 images, 4 classes (Apple scab, Black rot, Cedar apple rust, Healthy).
+# These are exactly the four Apple___* classes of PlantVillage (630 + 621 + 275 + 1,645), so by
+# default the dataset is taken from the PlantVillage download with a class filter.
+#
+# Using a standalone copy instead (e.g. the Kaggle "appledataset" with train/ [valid/] [test/]
+# or one folder per class):
+#   --set data.root=/kaggle/input/appledataset data.layout=auto data.class_filter=null
+_base_: default.yaml
+
+data:
+  name: apple
+  root: data/PlantVillage-Dataset/raw/color
+  layout: folder
+  class_filter: "^Apple___"
+  split: {train: 0.8, val: 0.1, test: 0.1}
+
+train:
+  epochs: 40                          # not fixed by the notebook
+  early_stopping_patience: 12
+  reduce_lr_patience: 5
+
+eval:
+  hard_classes:
+    - Apple___Apple_scab
+    - Apple___Black_rot
+    - Apple___Cedar_apple_rust

@@ -1,0 +1,22 @@
+# PlantVillage (Hughes & Salathe, 2015): 54,305 lab images, 38 classes, 14 crops.
+# Source: https://github.com/spMohanty/PlantVillage-Dataset  (raw/color)
+# Kaggle:  --set data.root=/kaggle/input/<your-plantvillage-dataset>/PlantVillage-Dataset-master/raw/color
+_base_: default.yaml
+
+data:
+  name: plantvillage
+  root: data/PlantVillage-Dataset/raw/color
+  layout: folder
+  split: {train: 0.8, val: 0.1, test: 0.1}
+
+train:
+  epochs: 15
+
+eval:
+  # "hard", feature-overlapping classes analysed in Table 3 of the paper
+  hard_classes:
+    - Corn_(maize)___Cercospora_leaf_spot
+    - Corn_(maize)___Northern_Leaf_Blight
+    - Tomato___Target_Spot
+    - Potato___healthy
+    - Tomato___Bacterial_spot

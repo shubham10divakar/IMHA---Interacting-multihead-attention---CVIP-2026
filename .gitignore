@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# datasets, experiment outputs, checkpoints
+data/
+runs/
+splits/
+*.weights.h5
+*.keras
+*.h5
+
+# LaTeX sources / camera-ready material of the paper (contains author contact details)
+IMHA_Interacting_MultiHead_Attention__for_plant_disease_detection/

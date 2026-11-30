@@ -1,0 +1,12 @@
+# Tested with Python 3.12, TensorFlow 2.20, Keras 3.15.
+# GPU: Linux / WSL2 / Kaggle -> `pip install "tensorflow[and-cuda]"`. Native Windows TF is CPU-only.
+tensorflow>=2.16,<2.21
+numpy
+pandas
+scikit-learn
+scipy
+matplotlib
+pyyaml
+pillow
+tabulate
+pytest
