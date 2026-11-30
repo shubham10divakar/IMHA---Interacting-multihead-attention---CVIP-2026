@@ -33,6 +33,22 @@ python scripts/train.py --config configs/apple.yaml
 Override any config key with `--set`, e.g. `--set data.root=/kaggle/input/... train.epochs=25`.
 Each run saves its checkpoints, metrics, confusion matrix, ROC curve and training curves to `runs/<dataset>/`.
 
+## Kaggle
+
+- Original notebook (paper results, Tesla P100): <https://www.kaggle.com/code/shubhamdivakar/imha-cvip-2026>, also in `notebooks/imha-cvip-2026-kaggle.ipynb`.
+- PlantVillage on Kaggle: [`shubhamdivakar/plantvillagefulldataset`](https://www.kaggle.com/datasets/shubhamdivakar/plantvillagefulldataset).
+- To run this repo on Kaggle, enable a GPU and internet in the notebook settings, then:
+
+```bash
+!git clone https://github.com/shubham10divakar/IMHA---Interacting-multihead-attention---CVIP-2026.git imha
+%cd imha
+!python scripts/train.py --config configs/plantvillage.yaml \
+    --set data.root=/kaggle/input/datasets/shubhamdivakar/plantvillagefulldataset/PlantVillage-Dataset-master/raw/color \
+          output.dir=/kaggle/working/runs
+```
+
+For PlantDoc, use `configs/plantdoc.yaml` with `data.root` pointing at the folder that contains `train/` and `test/`. `notebooks/kaggle_runner.ipynb` has the steps for all three datasets.
+
 ## More
 
 ```bash

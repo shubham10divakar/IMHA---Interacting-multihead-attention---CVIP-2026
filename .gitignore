@@ -13,5 +13,15 @@ splits/
 *.keras
 *.h5
 
-# LaTeX sources / camera-ready material of the paper (contains author contact details)
+# paper sources / camera-ready material (kept local only)
 IMHA_Interacting_MultiHead_Attention__for_plant_disease_detection/
+paper/
+*.tex
+*.bib
+*.cls
+*.sty
+*.bst
+*.pdf
+*.pptx
+*.docx
+*.eps
