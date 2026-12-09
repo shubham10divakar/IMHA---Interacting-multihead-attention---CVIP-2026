@@ -47,6 +47,9 @@ If a run is interrupted, run the same command again and it resumes after the las
 This also works for the ablation, sensitivity and multi-seed studies. Use `--no-resume` to start fresh.
 
 Override any config key with `--set`, e.g. `--set train.epochs=25 data.batch_size=16 train.amp=true`.
+To use an ImageNet-pretrained backbone instead of the paper's CNN (trained from scratch), add
+`--set model.backbone.arch=ResNet50` to any of the commands above. The other options are ResNet18/34/101,
+DenseNet121/169/201, MobileNetV2, EfficientNetB0 and ConvNeXtTiny/Small. Add `model.backbone.trainable=false` to freeze the backbone.
 Each run saves `test_metrics.json`, checkpoints, the confusion matrix, the ROC curve and training curves to `runs/<dataset>/imha-full_<timestamp>/`.
 
 ## Kaggle

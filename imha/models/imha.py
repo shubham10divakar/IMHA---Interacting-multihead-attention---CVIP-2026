@@ -30,7 +30,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .backbone import OptimizedBackbone, init_keras_
+from .backbone import build_backbone, init_keras_
 
 VARIANTS = ("baseline", "mha", "entropy", "iterative", "full")
 EPS = 1e-8
@@ -133,6 +133,7 @@ class IMHANet(nn.Module):
         diversity_reduction: str = "mean",
         diversity_on: str = "last",
         dropout: float = 0.0,
+        backbone: dict | None = None,
     ):
         super().__init__()
         if variant not in VARIANTS:
@@ -147,7 +148,9 @@ class IMHANet(nn.Module):
         self.entropy_reduction, self.diversity_reduction = entropy_reduction, diversity_reduction
         self.diversity_on = diversity_on
 
-        self.backbone = OptimizedBackbone()
+        bb = backbone or {}
+        self.backbone = build_backbone(bb.get("arch", "custom"), weights=bb.get("weights", "imagenet"),
+                                       trainable=bool(bb.get("trainable", True)))
         c = self.backbone.out_channels
         if variant == "baseline":
             head_dim = c
@@ -164,7 +167,9 @@ class IMHANet(nn.Module):
                 self.interaction = InteractionBlock(feature_dim)
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
         self.classifier = nn.Linear(head_dim, num_classes)
-        init_keras_(self)
+        for child in self.children():  # Keras init everywhere except pretrained weights
+            if not getattr(child, "pretrained", False):
+                init_keras_(child)
 
     def forward(self, x):
         """x: (B,3,H,W) in [0,1]. Returns dict(logits, aux_loss, ent_loss, div_loss,

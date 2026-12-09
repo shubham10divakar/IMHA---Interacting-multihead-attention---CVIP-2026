@@ -126,3 +126,27 @@ def test_cuda_amp_forward():
     assert out["logits"].dtype == torch.float32
     assert out["attentions"][0].dtype == torch.float32  # entropy path stays in fp32
     assert torch.isfinite(out["aux_loss"])
+
+
+@pytest.mark.parametrize("arch", ["ResNet18", "DenseNet121", "MobileNetV2", "EfficientNetB0", "ConvNeXtTiny"])
+def test_pretrained_backbone_archs(arch):
+    cfg = {"model": {"name": "imha", "feature_dim": 32, "backbone": {"arch": arch, "weights": None}}}
+    m = build_model(cfg, 5).eval()
+    with torch.no_grad():
+        out = m(torch.rand(2, 3, 224, 224))
+    assert out["logits"].shape == (2, 5) and out["grid"] == (28, 28)  # same 784 tokens as the custom CNN
+
+
+def test_pretrained_backbone_keeps_weights(monkeypatch):
+    """Keras init must not overwrite the torchvision weights; freezing only touches the backbone."""
+    import torchvision
+
+    ref = torchvision.models.resnet18(weights=None)
+    monkeypatch.setattr(torchvision.models, "resnet18", lambda weights=None: ref)
+    w0 = ref.conv1.weight.detach().clone()
+    cfg = {"model": {"name": "imha", "feature_dim": 32,
+                     "backbone": {"arch": "ResNet18", "weights": "imagenet", "trainable": False}}}
+    m = build_model(cfg, 5)
+    torch.testing.assert_close(m.backbone.body.conv1.weight, w0)
+    assert not any(p.requires_grad for p in m.backbone.parameters())
+    assert all(p.requires_grad for n, p in m.named_parameters() if not n.startswith("backbone."))

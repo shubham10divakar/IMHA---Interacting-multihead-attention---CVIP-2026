@@ -81,6 +81,9 @@ def _run_base_and_name(cfg: dict) -> tuple[Path, str]:
         name = out["run_name"]
     elif m.get("name", "imha") == "imha":
         name = f"imha-{m.get('variant', 'full')}"
+        arch = (m.get("backbone") or {}).get("arch", "custom")
+        if arch not in (None, "custom"):
+            name += f"-{arch}"
     else:
         name = str((m.get("torchvision") or m.get("keras_app") or {}).get("arch", "baseline"))
     return base, name

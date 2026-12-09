@@ -22,6 +22,7 @@ def build_model(cfg: dict, num_classes: int):
             diversity_reduction=m.get("diversity_reduction", "mean"),
             diversity_on=m.get("diversity_on", "last"),
             dropout=float(m.get("dropout", 0.0)),
+            backbone=m.get("backbone"),
         )
     if name in ("torchvision", "keras_app"):  # "keras_app" kept as an alias for old configs
         from .baselines import TorchvisionBaseline

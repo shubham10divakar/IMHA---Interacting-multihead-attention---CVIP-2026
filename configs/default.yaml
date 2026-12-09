@@ -38,6 +38,11 @@ model:
   diversity_reduction: mean  # mean over K x K entries (notebook) | frobenius (paper Eq. 13)
   diversity_on: last         # last iteration (notebook) | all iterations
   dropout: 0.0
+  backbone:                  # feature extractor of IMHA
+    arch: custom             # custom = paper's Residual-SE CNN from scratch | ResNet18/34/50/101,
+                             # DenseNet121/169/201, MobileNetV2, EfficientNetB0, ConvNeXtTiny/Small
+    weights: imagenet        # torchvision archs only: imagenet | null (random init)
+    trainable: true          # false = freeze the backbone
   torchvision:               # used when name == torchvision (ImageNet-pretrained baselines)
     arch: DenseNet201        # DenseNet121/169/201, ResNet50/101, ConvNeXtTiny/Small, ViT-B16, SwinT, ...
     weights: imagenet
